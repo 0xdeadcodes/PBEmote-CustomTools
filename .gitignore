@@ -1,0 +1,34 @@
+# .NET / Visual Studio build outputs
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.pdb
+*.cache
+*.log
+*.tmp
+
+# Temporary studio exports & test artifacts
+_tmp_*.json
+*_live_to_blender.json
+*_from_blender.json
+*.blend1
+
+# Extracted game assets (never commit copyrighted client binaries/packs)
+*.i3Pack
+*.i3AnimPack
+*.I3CHR
+*.i3s
+*.i3i
+*.Pef
+*.RSC
+*.wav
+pfn3_keytable.bin
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
