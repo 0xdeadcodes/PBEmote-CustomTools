@@ -12,4 +12,8 @@
     <Description>Point Blank 3.123 Unified i3 Emote Studio (APF3, I3CHR, PFN3 i3Pack, Emotion.RSC, Emotion.pef, 3D Skinned Preview &amp; Audio)</Description>
   </PropertyGroup>
 
+  <ItemGroup>
+    <None Include="Scripts\**\*.*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

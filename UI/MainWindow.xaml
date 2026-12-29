@@ -378,6 +378,28 @@
                                     </StackPanel>
                                 </Border>
 
+                                <TextBlock Text="63-TRACK ANTI-STIFFNESS UPGRADE (TWIST + FINGERS)" Style="{StaticResource SectionLabel}"/>
+                                <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="8" Padding="10">
+                                    <StackPanel>
+                                        <CheckBox x:Name="ChkUpgradeBothRigs" Content="Upgrade both Male &amp; Female (Root Z ×1.0484 + Floor Guard)" IsChecked="True" Margin="0,0,0,6"/>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="DWPose .GLB" FontSize="11" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="Optional DWPose/Mixamo .glb for Ring1-3 &amp; Little1-3 fingers (leave blank to inherit from Middle finger)"/>
+                                            <TextBox x:Name="TxtUpgradeGlbPath" Grid.Column="1" VerticalContentAlignment="Center" ToolTip="Optional .glb path (leave blank to inherit Ring/Little curl from Middle finger)"/>
+                                            <Button Grid.Column="2" Content="..." Style="{StaticResource StudioButton}" Padding="8,4" Margin="4,0,0,0" Click="BtnBrowseUpgradeGlb_Click" ToolTip="Browse optional DWPose .glb"/>
+                                            <Button Grid.Column="3" Content="×" Style="{StaticResource StudioButton}" Padding="7,4" Margin="4,0,0,0" Click="BtnClearUpgradeGlb_Click" ToolTip="Clear .glb path"/>
+                                        </Grid>
+                                        <Button x:Name="BtnUpgrade63Track" Content="Upgrade 43 → 63-Track (Twist + Fingers)" Style="{StaticResource EmeraldButton}" Click="BtnUpgrade63Track_Click"
+                                                ToolTip="Runs Scripts/upgrade_63track_pb.py via Blender to activate Spine2, L/R Toe, L/R Clavicle translation, L/R Twist1-4, and L/R Ring/Little1-3."/>
+                                        <TextBlock x:Name="LblUpgrade63Status" Text="Idle — activates Spine2, Toe, Clavicle T, Twist1-4 &amp; Ring/Little." FontSize="10.5" Foreground="{StaticResource TextMuted}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+
                                 <TextBlock Text="APF3 POOL STATS" Style="{StaticResource SectionLabel}"/>
                                 <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="8" Padding="10">
                                     <TextBlock x:Name="LblApfStats" Text="Not loaded" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
@@ -437,7 +459,7 @@
 
                             <DataGrid x:Name="DgBones" Grid.Row="0">
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Header="Bone (43)" Binding="{Binding BoneName}" Width="115"/>
+                                    <DataGridTextColumn Header="Bone Track" Binding="{Binding BoneName}" Width="115"/>
                                     <DataGridTextColumn Header="Flags" Binding="{Binding FlagsHex}" Width="55"/>
                                     <DataGridTextColumn Header="Keys" Binding="{Binding KeyCount}" Width="48"/>
                                     <DataGridTextColumn Header="Channels" Binding="{Binding ChannelsSummary}" Width="*"/>

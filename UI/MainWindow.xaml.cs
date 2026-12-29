@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -996,6 +998,257 @@ public partial class MainWindow : Window
         RefreshApfStats();
         SelectEmote(_selectedChrEntry.Name);
         Log($"Pulled edited animation from Blender and updated '{_selectedChrEntry.Name}' live in 3D viewport!");
+    }
+
+    private void BtnBrowseUpgradeGlb_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Select Optional DWPose / Mixamo Mocap GLB (for Ring & Little Fingers)",
+            Filter = "glTF Binary (*.glb;*.gltf)|*.glb;*.gltf|All Files (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() == true)
+            TxtUpgradeGlbPath.Text = dlg.FileName;
+    }
+
+    private void BtnClearUpgradeGlb_Click(object sender, RoutedEventArgs e)
+    {
+        TxtUpgradeGlbPath.Text = string.Empty;
+    }
+
+    private string? ResolveUpgrade63ScriptPath()
+    {
+        var candidates = new List<string>
+        {
+            IOPath.Combine(AppContext.BaseDirectory, "Scripts", "upgrade_63track_pb.py")
+        };
+
+        string? dir = AppContext.BaseDirectory;
+        for (int i = 0; i < 5 && !string.IsNullOrEmpty(dir); i++)
+        {
+            candidates.Add(IOPath.Combine(dir, "Scripts", "upgrade_63track_pb.py"));
+            dir = Directory.GetParent(dir)?.FullName;
+        }
+
+        candidates.Add(IOPath.Combine(_gameDir, "_work", "PBEmoteStudio", "Scripts", "upgrade_63track_pb.py"));
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private string? ResolveBlenderExePath()
+    {
+        var directCandidates = new List<string>
+        {
+            @"D:\Program Files\Blender Foundation\Blender 5.3\blender.exe",
+            @"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe"
+        };
+        foreach (string c in directCandidates)
+            if (File.Exists(c)) return c;
+
+        foreach (string root in new[] { @"D:\Program Files\Blender Foundation", @"C:\Program Files\Blender Foundation" })
+        {
+            if (!Directory.Exists(root)) continue;
+            var found = Directory.GetDirectories(root, "Blender*")
+                .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
+                .Select(d => IOPath.Combine(d, "blender.exe"))
+                .FirstOrDefault(File.Exists);
+            if (!string.IsNullOrEmpty(found)) return found;
+        }
+
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrEmpty(pathEnv))
+        {
+            foreach (string seg in pathEnv.Split(IOPath.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    string p = IOPath.Combine(seg.Trim(), "blender.exe");
+                    if (File.Exists(p)) return p;
+                }
+                catch { }
+            }
+        }
+
+        var dlg = new OpenFileDialog
+        {
+            Title = "Locate blender.exe (Blender 4.x / 5.x)",
+            Filter = "Blender Executable (blender.exe)|blender.exe|All Executables (*.exe)|*.exe"
+        };
+        return dlg.ShowDialog() == true ? dlg.FileName : null;
+    }
+
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunExternalProcessAsync(string fileName, IEnumerable<string> arguments)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (string arg in arguments)
+            psi.ArgumentList.Add(arg);
+
+        using var proc = new Process { StartInfo = psi };
+        proc.Start();
+        var stdOutTask = proc.StandardOutput.ReadToEndAsync();
+        var stdErrTask = proc.StandardError.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        return (proc.ExitCode, await stdOutTask, await stdErrTask);
+    }
+
+    private async void BtnUpgrade63Track_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedChrEntry == null || ActiveApf == null || _selectedApfAnim == null || _maleRig == null)
+        {
+            MessageBox.Show("Select an emote first before upgrading to 63-track.", "Upgrade 43 → 63-Track", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        string? scriptPath = ResolveUpgrade63ScriptPath();
+        if (string.IsNullOrEmpty(scriptPath))
+        {
+            MessageBox.Show("Scripts\\upgrade_63track_pb.py not found next to PBEmoteStudio or in the repository Scripts folder.", "Script Missing", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        string? blenderExe = ResolveBlenderExePath();
+        if (string.IsNullOrEmpty(blenderExe))
+        {
+            Log("Upgrade 43 -> 63-Track cancelled: blender.exe not selected.");
+            return;
+        }
+
+        string glbPath = TxtUpgradeGlbPath.Text.Trim();
+        if (!string.IsNullOrEmpty(glbPath) && !File.Exists(glbPath))
+        {
+            MessageBox.Show($"Selected DWPose .glb file does not exist:\n{glbPath}", "Invalid GLB Path", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        bool upgradeBoth = ChkUpgradeBothRigs.IsChecked == true;
+        bool needFemale = (upgradeBoth || _isFemale) && _femaleRig != null && _femaleApf != null;
+        string emoteName = _selectedChrEntry.Name;
+        string targetShortName = _selectedApfAnim.ShortName;
+        int tracksBefore = _selectedApfAnim.Tracks.Count;
+
+        BtnUpgrade63Track.IsEnabled = false;
+        LblUpgrade63Status.Text = $"Running Blender 63-track upgrade on '{targetShortName}'...";
+        LblUpgrade63Status.Foreground = (Brush)FindResource("AccentAmber");
+        Log($"[63-Track Upgrade] Starting '{targetShortName}' (before={tracksBefore} tracks, bothRigs={upgradeBoth}, glb={(string.IsNullOrEmpty(glbPath) ? "none/Middle-curl" : IOPath.GetFileName(glbPath))})...");
+
+        try
+        {
+            string tempRoot = IOPath.Combine(IOPath.GetTempPath(), "PBEmoteStudio_63Track", $"{targetShortName}_{DateTime.Now:yyyyMMdd_HHmmss}");
+            Directory.CreateDirectory(tempRoot);
+
+            string inJsonPath = IOPath.Combine(tempRoot, $"{targetShortName}_in.json");
+            string maleSkelPath = IOPath.Combine(tempRoot, "SWAT_Male_skeleton.json");
+            string femaleSkelPath = IOPath.Combine(tempRoot, "SWAT_Female_skeleton.json");
+
+            // Prefer Male APF3 as canonical base source when upgrading both rigs
+            var sourceApf = (_maleApf != null && _maleApf.FindAnimation(targetShortName) != null) ? _maleApf : ActiveApf;
+            Apf3Codec.ExportAnimationToJson(sourceApf, targetShortName, inJsonPath);
+            BlenderBridge.ExportSkeletonJson(_maleRig, maleSkelPath);
+            if (needFemale)
+                BlenderBridge.ExportSkeletonJson(_femaleRig!, femaleSkelPath);
+
+            var procArgs = new List<string>
+            {
+                "--background", "--factory-startup",
+                "--python", scriptPath, "--",
+                "--input-json", inJsonPath,
+                "--male-skeleton", maleSkelPath,
+                "--out-dir", tempRoot,
+                "--action-name", targetShortName,
+                "--fps", "30",
+                "--female-root-z-scale", "1.0484"
+            };
+            if (needFemale)
+            {
+                procArgs.Add("--female-skeleton");
+                procArgs.Add(femaleSkelPath);
+            }
+            if (!string.IsNullOrEmpty(glbPath))
+            {
+                procArgs.Add("--glb");
+                procArgs.Add(glbPath);
+            }
+
+            var (exitCode, stdOut, stdErr) = await RunExternalProcessAsync(blenderExe, procArgs);
+            if (exitCode != 0)
+            {
+                string errTail = string.IsNullOrWhiteSpace(stdErr) ? stdOut : stdErr;
+                if (errTail.Length > 1200) errTail = errTail[^1200..];
+                Log($"[63-Track Upgrade] FAILED (exit {exitCode}): {errTail}");
+                LblUpgrade63Status.Text = $"Upgrade failed (Blender exit {exitCode}). Check Bones / Log.";
+                LblUpgrade63Status.Foreground = (Brush)FindResource("AccentRose");
+                MessageBox.Show($"upgrade_63track_pb.py failed (exit {exitCode}):\n\n{errTail}", "63-Track Upgrade Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            string outMaleJson = IOPath.Combine(tempRoot, $"{targetShortName}_63_male.json");
+            string outFemaleJson = IOPath.Combine(tempRoot, $"{targetShortName}_63_female.json");
+            string outQaJson = IOPath.Combine(tempRoot, $"{targetShortName}_63_qa.json");
+
+            int updatedRigs = 0;
+            if ((upgradeBoth || !_isFemale) && _maleApf != null && File.Exists(outMaleJson) && _maleApf.FindAnimation(targetShortName) != null)
+            {
+                _maleApf = Apf3Codec.InjectFromJson(_maleApf, outMaleJson, replaceName: targetShortName, addNew: false, normalizeQuats: true, rootZScale: 1.0f);
+                _dirtyMaleApf = true;
+                updatedRigs++;
+            }
+            if (needFemale && _femaleApf != null && File.Exists(outFemaleJson) && _femaleApf.FindAnimation(targetShortName) != null)
+            {
+                // Root Z x1.0484 + FK Floor Safety Guard are already baked into outFemaleJson by upgrade_63track_pb.py
+                _femaleApf = Apf3Codec.InjectFromJson(_femaleApf, outFemaleJson, replaceName: targetShortName, addNew: false, normalizeQuats: true, rootZScale: 1.0f);
+                _dirtyFemaleApf = true;
+                updatedRigs++;
+            }
+
+            string qaSummary = $"Upgraded '{targetShortName}' ({tracksBefore} -> 63 tracks, {updatedRigs} rig(s)).";
+            if (File.Exists(outQaJson))
+            {
+                try
+                {
+                    using var qaDoc = JsonDocument.Parse(File.ReadAllText(outQaJson));
+                    var root = qaDoc.RootElement;
+                    var m = root.GetProperty("male_qa");
+                    var sb = new StringBuilder();
+                    sb.AppendLine($"Emote: {targetShortName} ({tracksBefore} → {m.GetProperty("track_count").GetInt32()} tracks, {m.GetProperty("key_count").GetInt32()} keys, {m.GetProperty("duration_sec").GetDouble():F4}s)");
+                    sb.AppendLine($"Male QA: MIN_TOE_Z={m.GetProperty("min_toe_z_m").GetDouble():F5}m | below0={m.GetProperty("below_zero_count").GetInt32()} | drift={m.GetProperty("root_loop_drift_m").GetDouble():F5}m");
+                    sb.AppendLine($"Active Tracks: Spine2={m.GetProperty("spine2_deg").GetDouble():F1}° | Toe L/R={m.GetProperty("l_toe_deg").GetDouble():F1}°/{m.GetProperty("r_toe_deg").GetDouble():F1}° | Clav T={m.GetProperty("l_clavicle_t_mm").GetDouble():F1}/{m.GetProperty("r_clavicle_t_mm").GetDouble():F1}mm");
+                    if (root.TryGetProperty("female_qa", out var f))
+                        sb.AppendLine($"Female QA: MIN_TOE_Z={f.GetProperty("min_toe_z_m").GetDouble():F5}m | below0={f.GetProperty("below_zero_count").GetInt32()} | floorGuard=+{f.GetProperty("floor_guard_z_offset_m").GetDouble():F5}m");
+                    sb.AppendLine($"Staged in memory — click 'Deploy to Custom\\' to write APF3 files.");
+                    qaSummary = sb.ToString().Trim();
+                }
+                catch { }
+            }
+
+            _modifiedEmotes.Add(emoteName);
+            UpdateDirtyBadge();
+            RefreshApfStats();
+            SelectEmote(emoteName);
+
+            LblUpgrade63Status.Text = $"Done: '{targetShortName}' upgraded ({tracksBefore} → 63 tracks). Click Deploy to Custom\\ to save.";
+            LblUpgrade63Status.Foreground = (Brush)FindResource("AccentEmerald");
+            Log($"[63-Track Upgrade] PASS:\n{qaSummary}");
+            MessageBox.Show(qaSummary, "63-Track Upgrade Complete", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            Log($"[63-Track Upgrade] Exception: {ex.Message}");
+            LblUpgrade63Status.Text = $"Error: {ex.Message}";
+            LblUpgrade63Status.Foreground = (Brush)FindResource("AccentRose");
+            MessageBox.Show($"63-Track upgrade error:\n{ex.Message}", "PB Emote Studio", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            BtnUpgrade63Track.IsEnabled = true;
+        }
     }
 
     // ==================== i3PACK MANAGER ====================

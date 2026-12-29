@@ -387,16 +387,48 @@ def build_rig_63_tracks(
         if bn in src_tracks:
             td = src_tracks[bn]
             rs_raw = td.get("rotations_xyzw") or []
-            if len(rs_raw) == 1:
+            if len(rs_raw) == 0:
+                q_r = rest_local[bn].to_quaternion().normalized()
+                tracks_r[bn] = [q_r.copy() for _ in range(n_frames)]
+            elif len(rs_raw) == 1:
                 q0 = Quaternion((rs_raw[0][3], rs_raw[0][0], rs_raw[0][1], rs_raw[0][2])).normalized()
                 tracks_r[bn] = [q0.copy() for _ in range(n_frames)]
-            else:
+            elif len(rs_raw) == n_frames:
                 tracks_r[bn] = [Quaternion((r[3], r[0], r[1], r[2])).normalized() for r in rs_raw]
+            else:
+                # Resample variable-length tracks cleanly to n_frames
+                qs_src = [Quaternion((r[3], r[0], r[1], r[2])).normalized() for r in rs_raw]
+                resampled = []
+                last_idx = len(qs_src) - 1
+                for k in range(n_frames):
+                    pos = (k / float(max(1, n_frames - 1))) * last_idx
+                    i0 = int(math.floor(pos))
+                    i1 = min(last_idx, i0 + 1)
+                    frac = pos - i0
+                    q0, q1 = qs_src[i0], qs_src[i1].copy()
+                    if q0.dot(q1) < 0.0:
+                        q1.negate()
+                    resampled.append(q0.slerp(q1, frac).normalized())
+                tracks_r[bn] = resampled
 
             ts_raw = td.get("translations")
             if bn == "Root" and ts_raw:
                 scale_z = female_root_z_scale if is_female else 1.0
-                tracks_t[bn] = [Vector((v[0], v[1], v[2] * scale_z)) for v in ts_raw]
+                if len(ts_raw) == 1:
+                    v0 = Vector((ts_raw[0][0], ts_raw[0][1], ts_raw[0][2] * scale_z))
+                    tracks_t[bn] = [v0.copy() for _ in range(n_frames)]
+                elif len(ts_raw) == n_frames:
+                    tracks_t[bn] = [Vector((v[0], v[1], v[2] * scale_z)) for v in ts_raw]
+                else:
+                    vs_src = [Vector((v[0], v[1], v[2] * scale_z)) for v in ts_raw]
+                    last_idx = len(vs_src) - 1
+                    res_t = []
+                    for k in range(n_frames):
+                        pos = (k / float(max(1, n_frames - 1))) * last_idx
+                        i0 = int(math.floor(pos))
+                        i1 = min(last_idx, i0 + 1)
+                        res_t.append(vs_src[i0].lerp(vs_src[i1], pos - i0))
+                    tracks_t[bn] = res_t
             else:
                 tracks_t[bn] = None
         else:
@@ -601,8 +633,10 @@ def main() -> int:
 
     male_43 = json.load(open(args.input_json, "r", encoding="utf-8"))
     action_name = args.action_name or male_43.get("name", "Custom_Emote")
-    sample_track = next(iter(male_43["tracks"].values()))
-    n_frames = int(sample_track["key_count"])
+    n_frames = max(int(t.get("key_count", 1)) for t in male_43["tracks"].values())
+    if n_frames <= 1:
+        dur_hint = float(male_43.get("duration", 1.0))
+        n_frames = max(2, int(round(dur_hint * args.fps)) + 1)
 
     _, _, _, _, male_rest_local, male_rest_world = load_skeleton_maps(args.male_skeleton)
 
