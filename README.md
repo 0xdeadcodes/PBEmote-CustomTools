@@ -15,16 +15,17 @@
 * **Linear Blend Skinning Real-Time:** Deformasi mesh 3D pada 30 FPS di ruang koordinat asli **Right-Handed Z-Up** (`+X` Right, `+Y` Forward, `+Z` Up).
 * **Dual-Rig Switcher:** Beralih instan antara **`SWAT Male`** dan **`SWAT Female`** di header bar.
 * **Skeleton & X-Ray Overlay:** Toggle HUD cepat untuk `3D Mesh`, `Skeleton` (43 tulang emote), `63 Bones`, `X-Ray`, `Grid` + gizmo XYZ, dan `Reset Cam` (Orbit LMB / Pan RMB-MMB / Zoom Wheel).
-* **Custom Prop & Concert FX Preview:** Mendukung pratinjau prop 3D gitar & efek konser RGB (annulus floor ring, laser fan, musical notes, sparkles) di viewport.
+* **Custom Prop & Particle FX Preview:** Mendukung pratinjau prop 3D gitar, efek konser RGB, serta **multi-particle 3D FX** langsung dari file `.i3s` (`SGI1`/`PIV2`/`PTC3`) seperti burst hati, sparkle/star, panah Cupid, dan ring hati berputar yang tersinkron dengan timeline.
 
 ### 2. Full Binary Codec Suite (SHA-256 Byte-Exact Verified)
-Seluruh codec ditulis murni dalam C# dan dilengkapi tombol **`Verify Round-Trip`** bawaan yang memverifikasi **8/8 file asli klien cocok 100% secara SHA-256**:
+Seluruh codec ditulis murni dalam C# dan dilengkapi tombol **`Verify Round-Trip`** bawaan yang memverifikasi seluruh file asli & modifikasi cocok 100% secara SHA-256:
 
 | Format / File | Codec C# | Kemampuan |
 |---|---|---|
-| `Chara_*_Emote.i3AnimPack` (**APF3 v1**) | `Core/Apf3Codec.cs` | Parse/rebuild animasi 43 tulang, deduplikasi shared pool (`Vec3f`/`Quat4f`), interpolasi `LINEAR`/`SLERP`, export/inject JSON Blender (Jalur A replace & Jalur B add-new), auto-retarget **Male → Female Root Z (`×1.0484`)**. |
-| `SWAT_*_Emote.I3CHR` (**I3R2 v1.9**) | `Core/I3ChrCodec.cs` | Parse/rebuild `i3AIContext`, `i3AIState`, `i3TimeSequence`, `i3TimeSequenceInfo`, dan trailing `SND1` 52B; edit durasi & sound trigger (`EditEmote`) atau tambah slot emote baru (`AddEmote`). |
-| `*.i3Pack` (**PFN3**) | `Core/I3PackCodec.cs` | Read/write archive PFN3, dekripsi/enkripsi 16-kasus cipher dengan keytable otomatis, extract/replace/add file pada `Sound_Emotion_part0/1.i3Pack`, `Sound.i3Pack`, dan `Script.i3Pack`. |
+| `Chara_*_Emote.i3AnimPack` (**APF3 v1**) | `Core/Apf3Codec.cs` | Parse/rebuild animasi **43 tulang maupun 63 tulang penuh** (termasuk `L/R Twist1–4`, `L/R Ring1–3`, `L/R Little1–3`), deduplikasi shared pool (`Vec3f`/`Quat4f`), interpolasi `LINEAR`/`SLERP`, export/inject JSON Blender (Jalur A replace & Jalur B add-new), auto-retarget **Male → Female Root Z (`×1.0484`)**. |
+| `SWAT_*_Emote.I3CHR` (**I3R2 v1.9**) | `Core/I3ChrCodec.cs` | Parse/rebuild `i3AIContext`, `i3AIState`, `i3TimeSequence`, `i3TimeSequenceInfo`, dan trailing `SND1` 52B; edit durasi & sound/effect trigger (`EditEmote`) atau tambah slot emote baru (`AddEmote`). |
+| `Effect/H/*.i3s` (**SGI1 / PTC3 / PIV2**) | `Core/I3EffectCodec.cs` | Parser, validator header `SGI1` 41-byte, dan builder template efek partikel `.i3s` dengan layout `PIV2` akurat (`+0x008 = Emitter Duration`, `+0x00C = Particle Life`, pool `MaxCount`, `ScaleCurve`, `BaseSize +0xD0`) + byte-exact round-trip verification & deploy aman ke `Custom\Pack\Effect_High.i3Pack`. |
+| `*.i3Pack` (**PFN3**) | `Core/I3PackCodec.cs` | Read/write archive PFN3, dekripsi/enkripsi 16-kasus cipher dengan keytable otomatis, extract/replace/add file pada `Sound_Emotion_part0/1.i3Pack`, `Sound.i3Pack`, `Effect_High.i3Pack`, dan `Script.i3Pack`. |
 | `Emotion.RSC` (**RSCF / RSC1**) | `Core/I3PackCodec.cs` | Parser & writer tabel registrasi audio emote (`Sound\Emotion\*.wav`) di dalam `Sound.i3Pack`. |
 | `Emotion.Pef` (**I3R2 Registry**) | `Core/I3PackCodec.cs` | Membaca `ItemID`, `LinkedToCharaAI`, `PlayTime`, serta mengedit `PlayTime` langsung di `Script.i3Pack` dengan auto-re-encrypt. |
 | `SWAT_*.I3S` (**BMA2 / VA30 / IIA2**) | `Core/I3SkeletonAndMesh.cs` | Ekstraksi skeleton 63 tulang & mesh 3D karakter langsung dari pack klien. |
@@ -34,13 +35,17 @@ Seluruh codec ditulis murni dalam C# dan dilengkapi tombol **`Verify Round-Trip`
 * **Interactive Waveform Canvas:** Menampilkan bentuk gelombang audio beserta *start time* relatif terhadap durasi animasi; klik di mana saja untuk scrub frame + audio secara sinkron.
 * **1-Click Custom WAV Injection:** Tombol **`Load Custom WAV...`** otomatis memvalidasi header RIFF PCM, menyuntikkan WAV verbatim (tanpa kompresi ulang) ke `Sound_Emotion_part0/1.i3Pack`, dan mendaftarkannya ke `Emotion.RSC`.
 
-### 4. Blender Live Socket Bridge & Offline JSON Workflow
+### 4. Blender Live Socket Bridge, Mocap Retargeting & 63-Track Upgrade Pipeline
 * **Live Socket (`127.0.0.1:9876`, `Core/BlenderBridge.cs`):**
   * **`Ping Blender`** — Cek koneksi addon socket Blender.
   * **`Send Selected Emote + 43-Bone Rig → Blender`** — Export skeleton JSON & animasi JSON (UTF-8 tanpa BOM) lalu membangun rig asli 43 tulang `PB_SWAT_Male_Rig` / `PB_SWAT_Female_Rig` langsung di scene Blender.
   * **`Pull Edited Animation ← Live Blender`** — Menarik hasil Action 30 FPS dari Blender dan memperbarui preview 3D secara langsung.
-* **Offline JSON Mode:** Mendukung export/import JSON (`pb_emote_apf3_anim_v1`) secara manual untuk **Jalur A (Replace Emote)** maupun **Jalur B (Add New Slot)** lengkap dengan opsi retarget otomatis Male → Female.
-* Script pendamping Blender disertakan di [`Scripts/build_pb_rig_blender.py`](Scripts/build_pb_rig_blender.py).
+* **Mocap Retargeting (`Scripts/retarget_mocap_to_pb.py` + `Scripts/pb_mocap_bone_map.json`):** Retarget `.glb`/`.gltf` (`vid2anim` DWPose WholeBody) atau `.bvh` ke rig PB dengan kalibrasi T-Pose → Combat A-Pose 2-sumbu, 2-bone Leg IK anti-foot-sliding, Floor Safety Guard (`MIN_TOE_Z >= 0.0002 m`), serta loop seam smoothing.
+* **63-Track Motion Upgrade (`Scripts/upgrade_63track_pb.py`):** Meningkatkan animasi 43-track menjadi **63-track penuh** agar deformasi LOD0/third-person jauh lebih luwes dan tidak kaku:
+  * Mengaktifkan `Spine2` (distribusi 30/35/35 tanpa mengubah orientasi rantai bahu/kepala), dorsifleksi aktif `L/R Toe`, dan *scapular glide* translasi aktif `L/R Clavicle`.
+  * Menambahkan `L/R Twist1–4` dari *swing-twist decomposition* `Forearm + Hand` untuk mencegah puntiran lengan bawah kaku.
+  * Menambahkan `L/R Ring1–3` & `L/R Little1–3` dari data jari DWPose `.glb` (atau warisan lembut `Middle1–3`), lengkap dengan retarget Female `Root Z × 1.0484` + floor guard FK.
+* Script pendamping Blender disertakan lengkap di folder [`Scripts/`](Scripts/).
 
 ### 5. Safe `Custom\` Overlay & Non-Destructive Deploy
 * **`Custom\` Priority Loader:** Saat memuat aset dari folder game, PBEmoteStudio otomatis memprioritaskan file override di `<GameDir>\Custom\...` dan fallback ke file asli klien jika belum dioverride.
@@ -59,16 +64,21 @@ PBEmote-CustomTools/
 │   ├── Apf3Codec.cs                  # Codec biner APF3 v1 (.i3AnimPack) + JSON I/O + retarget
 │   ├── BlenderBridge.cs              # Export skeleton JSON & klien TCP socket Blender (:9876)
 │   ├── I3ChrCodec.cs                 # Codec biner I3R2 v1.9 (.I3CHR) + EditEmote / AddEmote
+│   ├── I3EffectCodec.cs              # Codec & builder efek partikel .i3s (SGI1 / PTC3 / PIV2)
 │   ├── I3PackCodec.cs                # Codec PFN3 (.i3Pack) + cipher + Emotion.RSC + Emotion.pef
 │   ├── I3SkeletonAndMesh.cs          # Ekstraktor skeleton 63 tulang BMA2 & mesh 3D VA30/IIA2
 │   └── WavAudioPlayer.cs             # Player audio WinMM waveOut (8/16/24-bit PCM) + waveform
 ├── Rendering/
-│   └── EmoteViewportController.cs    # Viewport 3D WPF + Linear Blend Skinning + Skeleton + FX
+│   └── EmoteViewportController.cs    # Viewport 3D WPF + LBS + Skeleton + Multi-Particle FX
 ├── UI/
 │   ├── MainWindow.xaml               # Layout 3 kolom (Explorer, 3D Viewport + Timeline, 4 Tab)
-│   └── MainWindow.xaml.cs            # Logic UI, playback loop, inspector, pack manager, deploy
+│   └── MainWindow.xaml.cs            # Logic UI, playback loop, FX binding, pack manager, deploy
 ├── Scripts/
-│   └── build_pb_rig_blender.py       # Script Blender 4.x/5.x builder 43/63-bone & JSON I/O
+│   ├── build_pb_rig_blender.py       # Script Blender 4.x/5.x builder 43/63-bone & JSON I/O
+│   ├── pb_mocap_bone_map.json        # Pemetaan 43 tulang PB untuk vid2anim GLB / Mixamo / BVH
+│   ├── retarget_mocap_to_pb.py       # Retargeter mocap GLB/BVH -> PB + IK anti-foot-slide
+│   ├── run_mocap_retarget.ps1        # Wrapper PowerShell CLI untuk pipeline mocap retarget
+│   └── upgrade_63track_pb.py         # Upgrader 43-track -> 63-track (Twist1-4, Ring/Little, Spine2/Toe/Clav)
 ├── LICENSE                           # Non-Commercial Source-Available License (v1.0)
 └── README.md
 ```

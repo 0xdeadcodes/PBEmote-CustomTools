@@ -58,6 +58,8 @@ public sealed class EmoteViewportController
 
     // Live Concert VFX dynamic handles
     private bool _fxBuilt;
+    private I3EffectScene? _loadedEffectScene;
+    private readonly List<GeometryModel3D> _effectHeartModels = new();
     private ScaleTransform3D _ringScale = new(1, 1, 1);
     private AxisAngleRotation3D _ringRot = new(new Vector3D(0, 0, 1), 0);
     private AxisAngleRotation3D _laserLeftRot = new(new Vector3D(0, 1, 0), 0);
@@ -668,10 +670,9 @@ public sealed class EmoteViewportController
         if (ShowGrid) _sceneGroup.Children.Add(_gridGroup);
         if (ShowMesh) _sceneGroup.Children.Add(_meshGroup);
         if (ShowPropsFx && _isGuitarSoloActive)
-        {
             _sceneGroup.Children.Add(_propGroup);
+        if (ShowPropsFx && (_isGuitarSoloActive || _effectInstances.Count > 0))
             _sceneGroup.Children.Add(_fxGroup);
-        }
         if (ShowSkeleton) _sceneGroup.Children.Add(_skeletonGroup);
 
         byte alpha = XRayMesh ? (byte)85 : (byte)255;
@@ -771,8 +772,231 @@ public sealed class EmoteViewportController
 
         // 3. Update animated 3D Prop (Sunburst Guitar) & Concert Stage VFX
         UpdateGuitarPropAndFx(timeSec);
+        UpdateLoadedEffectHearts(timeSec);
 
         return world;
+    }
+
+    private sealed class EffectParticleInstance
+    {
+        public I3EffectEmitter Emitter = null!;
+        public GeometryModel3D Model = null!;
+        public Vector3 OffsetLocal;
+        public float SpawnDelay;
+        public float PhaseSeed;
+        public bool IsArrow;
+        public bool IsRingMember;
+        public double RingAngle;
+    }
+
+    private readonly List<EffectParticleInstance> _effectInstances = new();
+
+    public void SetLoadedEffectScene(I3EffectScene? scene)
+    {
+        _loadedEffectScene = scene;
+        foreach (var m in _effectHeartModels)
+            _fxGroup.Children.Remove(m);
+        _effectHeartModels.Clear();
+        _effectInstances.Clear();
+
+        if (scene == null || !scene.HasValidSgi1Header)
+            return;
+
+        var heartMesh = BuildHeartMesh3D(0.16);
+        var starMesh  = BuildStarMesh3D(0.12);
+        var arrowMesh = BuildArrowMesh3D(0.32);
+
+        var rng = new Random(20261229);
+        foreach (var em in scene.Emitters)
+        {
+            string tex = (em.TexturePath ?? "").ToLowerInvariant();
+            bool isArrow = tex.Contains("arrow");
+            bool isStar  = tex.Contains("star") || tex.Contains("flare") || tex.Contains("spark");
+            bool isRing  = tex.Contains("heartsaround") || em.Name.Contains("Ring", StringComparison.OrdinalIgnoreCase);
+
+            var baseMesh = isArrow ? arrowMesh : (isStar ? starMesh : heartMesh);
+            var color = Color.FromArgb(245, em.ColorR, em.ColorG, em.ColorB);
+            var grp = new MaterialGroup();
+            grp.Children.Add(new DiffuseMaterial(new SolidColorBrush(color)));
+            grp.Children.Add(new EmissiveMaterial(new SolidColorBrush(Color.FromArgb(165, em.ColorR, em.ColorG, em.ColorB))));
+
+            int count = isRing ? Math.Max(6, (int)em.MaxCount) : (int)Math.Clamp(em.MaxCount, 1u, 6u);
+            for (int k = 0; k < count; k++)
+            {
+                double ox = (rng.NextDouble() * 2.0 - 1.0) * Math.Max(0.03, em.EmitVol.X);
+                double oy = (rng.NextDouble() * 2.0 - 1.0) * Math.Max(0.03, em.EmitVol.Z);
+                double oz = (rng.NextDouble() * 2.0 - 1.0) * Math.Max(0.02, em.EmitVol.Y);
+                double ang = (2.0 * Math.PI * k) / Math.Max(1, count);
+                if (isRing)
+                {
+                    ox = Math.Cos(ang) * Math.Max(0.55, em.EmitVol.X);
+                    oy = Math.Sin(ang) * Math.Max(0.55, em.EmitVol.Z);
+                    oz = (k % 2 == 0 ? 0.05 : -0.05);
+                }
+                float delay = em.EmitInterval > 0.01f
+                    ? k * Math.Min(em.EmitInterval, 0.22f)
+                    : (isRing ? 0f : k * 0.04f);
+
+                var model = new GeometryModel3D(baseMesh, grp)
+                {
+                    BackMaterial = grp,
+                    Transform = new ScaleTransform3D(0, 0, 0)
+                };
+                _fxGroup.Children.Add(model);
+                _effectHeartModels.Add(model);
+                _effectInstances.Add(new EffectParticleInstance
+                {
+                    Emitter = em,
+                    Model = model,
+                    OffsetLocal = new Vector3((float)ox, (float)oy, (float)oz),
+                    SpawnDelay = delay,
+                    PhaseSeed = (float)(rng.NextDouble() * Math.PI * 2.0),
+                    IsArrow = isArrow,
+                    IsRingMember = isRing,
+                    RingAngle = ang
+                });
+            }
+        }
+        ApplyVisibility();
+    }
+
+    private void UpdateLoadedEffectHearts(float timeSec)
+    {
+        if (_loadedEffectScene == null || _effectInstances.Count == 0)
+            return;
+
+        foreach (var inst in _effectInstances)
+        {
+            if (!ShowPropsFx)
+            {
+                inst.Model.Transform = new ScaleTransform3D(0, 0, 0);
+                continue;
+            }
+
+            var em = inst.Emitter;
+            float t0 = em.StartTime + inst.SpawnDelay;
+            float life = Math.Max(0.35f, em.Life);
+            float tEnd = t0 + life;
+            if (timeSec < t0 || timeSec > tEnd)
+            {
+                inst.Model.Transform = new ScaleTransform3D(0, 0, 0);
+                continue;
+            }
+
+            float u = Math.Clamp((timeSec - t0) / life, 0f, 1f);
+            float scPeak = em.ScaleCurve.Length > 0 ? em.ScaleCurve.Max() : 2.0f;
+            int si = Math.Min(em.ScaleCurve.Length - 1, (int)(u * Math.Max(0, em.ScaleCurve.Length - 1)));
+            float scVal = em.ScaleCurve.Length > 0 ? em.ScaleCurve[si] : 2.0f;
+            double worldScale = Math.Max(0.05, (scVal * Math.Max(0.08f, em.BaseSize)) / 0.16);
+            if (inst.IsArrow) worldScale *= 0.80;
+            else worldScale = Math.Clamp(worldScale * 0.42, 0.25, 2.20);
+
+            // Fade shrink cleanly at birth & death
+            double env = Math.Sin(u * Math.PI);
+            double scale = worldScale * (0.35 + 0.75 * Math.Min(1.0, env * 1.45));
+
+            // PB Y-Up -> Viewport Z-Up (X right, Y forward, Z up)
+            double bx = em.EmitPosPbYUp.X + inst.OffsetLocal.X;
+            double by = em.EmitPosPbYUp.Z + inst.OffsetLocal.Y;
+            double bz = em.EmitPosPbYUp.Y + inst.OffsetLocal.Z;
+
+            if (inst.IsArrow)
+            {
+                bx += u * 0.55;
+                by += u * 0.30;
+                bz += u * 0.18;
+            }
+            else if (inst.IsRingMember)
+            {
+                double spinAng = inst.RingAngle + u * 1.2;
+                bx = em.EmitPosPbYUp.X + Math.Cos(spinAng) * Math.Max(0.55, em.EmitVol.X);
+                by = em.EmitPosPbYUp.Z + Math.Sin(spinAng) * Math.Max(0.55, em.EmitVol.Z);
+                bz += u * 0.28;
+            }
+            else
+            {
+                bx += Math.Sin(u * Math.PI * 2.0 + inst.PhaseSeed) * 0.05;
+                bz += u * Math.Max(0.22, em.VelMag * life * 0.85);
+            }
+
+            var tg = new Transform3DGroup();
+            tg.Children.Add(new ScaleTransform3D(scale, scale, scale));
+            if (inst.IsArrow)
+                tg.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 0, 1), 28.0)));
+            else
+                tg.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 0, 1), Math.Sin(u * Math.PI * 2.0 + inst.PhaseSeed) * 18.0)));
+            tg.Children.Add(new TranslateTransform3D(bx, by, bz));
+            inst.Model.Transform = tg;
+        }
+    }
+
+    private static MeshGeometry3D BuildStarMesh3D(double size)
+    {
+        var pos = new Point3DCollection();
+        var idx = new Int32Collection();
+        int spikes = 8;
+        Point3D cF = new(0, 0.03 * size, 0);
+        Point3D cB = new(0, -0.03 * size, 0);
+        pos.Add(cF); pos.Add(cB);
+        for (int i = 0; i < spikes; i++)
+        {
+            double a = 2.0 * Math.PI * i / spikes;
+            double r = (i % 2 == 0) ? size : size * 0.34;
+            pos.Add(new Point3D(Math.Cos(a) * r, 0, Math.Sin(a) * r));
+        }
+        for (int i = 0; i < spikes; i++)
+        {
+            int a = 2 + i;
+            int b = 2 + ((i + 1) % spikes);
+            idx.Add(0); idx.Add(a); idx.Add(b);
+            idx.Add(1); idx.Add(b); idx.Add(a);
+        }
+        return new MeshGeometry3D { Positions = pos, TriangleIndices = idx };
+    }
+
+    private static MeshGeometry3D BuildArrowMesh3D(double len)
+    {
+        var pos = new Point3DCollection();
+        var idx = new Int32Collection();
+        // Shaft pointing along +X
+        AddBonePrism(pos, idx, new Point3D(-len * 0.5, 0, 0), new Point3D(len * 0.35, 0, 0), len * 0.045);
+        // Arrowhead
+        AddBonePrism(pos, idx, new Point3D(len * 0.28, 0, 0), new Point3D(len * 0.58, 0, 0), len * 0.14);
+        // Fletching tail
+        AddBonePrism(pos, idx, new Point3D(-len * 0.58, 0, 0), new Point3D(-len * 0.34, 0, 0), len * 0.10);
+        return new MeshGeometry3D { Positions = pos, TriangleIndices = idx };
+    }
+
+    private static MeshGeometry3D BuildHeartMesh3D(double size)
+    {
+        var pos = new Point3DCollection();
+        var idx = new Int32Collection();
+        int segs = 24;
+        var pts = new List<Point3D>(segs);
+        for (int i = 0; i < segs; i++)
+        {
+            double t = 2.0 * Math.PI * i / segs;
+            double hx = 16.0 * Math.Pow(Math.Sin(t), 3) / 16.0;
+            double hz = (13.0 * Math.Cos(t) - 5.0 * Math.Cos(2 * t) - 2.0 * Math.Cos(3 * t) - Math.Cos(4 * t)) / 16.0;
+            pts.Add(new Point3D(hx * size, 0, hz * size));
+        }
+
+        Point3D frontC = new(0, 0.025 * size, 0.1 * size);
+        Point3D backC  = new(0, -0.025 * size, 0.1 * size);
+        int fi = pos.Count; pos.Add(frontC);
+        int bi = pos.Count; pos.Add(backC);
+        int pStart = pos.Count;
+        foreach (var p in pts) pos.Add(p);
+
+        for (int i = 0; i < segs; i++)
+        {
+            int a = pStart + i;
+            int b = pStart + ((i + 1) % segs);
+            idx.Add(fi); idx.Add(a); idx.Add(b);
+            idx.Add(bi); idx.Add(b); idx.Add(a);
+        }
+
+        return new MeshGeometry3D { Positions = pos, TriangleIndices = idx };
     }
 
     private static void AddQuad(MeshGeometry3D m, Point3D a, Point3D b, Point3D c, Point3D d)

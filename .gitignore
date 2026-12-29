@@ -32,3 +32,7 @@ pfn3_keytable.bin
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]

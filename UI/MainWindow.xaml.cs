@@ -57,6 +57,11 @@ public partial class MainWindow : Window
     private I3PackFile? _soundPart1;
     private I3PackFile? _soundPack;
     private I3PackFile? _scriptPack;
+    private I3PackFile? _effectPack;
+    private I3EffectScene? _loadedEffectScene;
+    private byte[]? _pendingEffectI3sBytes;
+    private string? _pendingEffectRelPath;
+    private bool _dirtyEffectPack;
     private List<RscSoundEntry> _emotionRsc = new();
     private byte[]? _emotionPefBytes;
     private List<PefEmoteEntry> _pefEmotes = new();
@@ -352,6 +357,7 @@ public partial class MainWindow : Window
             : "None";
 
         _viewportCtrl.SetActiveEmote(_selectedChrEntry.Name, _gameDir, _isFemale);
+        TryBindEffectForEmote(_selectedChrEntry.Name);
 
         LblViewportTitle.Text = $"{ActiveRigFolder}  •  {_selectedChrEntry.Name.Replace('_', ' ')}";
         LblViewportSubtitle.Text = $"APF3: {_selectedApfAnim?.ShortName ?? "missing"} ({_selectedApfAnim?.Tracks.Count ?? 0} bones)  •  LMB: Orbit  •  RMB: Pan  •  Wheel: Zoom";
@@ -1064,6 +1070,75 @@ public partial class MainWindow : Window
         else if (ReferenceEquals(pack, _scriptPack)) _dirtyScriptPack = true;
     }
 
+    private void TryBindEffectForEmote(string emoteName)
+    {
+        if (_pfn3KeyTable == null) return;
+        string customEffectPack = IOPath.Combine(_gameDir, "Custom", "Pack", "Effect_High.i3Pack");
+        string baseEffectPack = IOPath.Combine(_gameDir, "Pack", "Effect_High.i3Pack");
+        string packPath = File.Exists(customEffectPack) ? customEffectPack : baseEffectPack;
+        if (!File.Exists(packPath)) return;
+
+        try
+        {
+            _effectPack ??= I3PackCodec.ReadPack(packPath, _pfn3KeyTable);
+            string? candidate = null;
+            if (emoteName.Contains("Cupid", StringComparison.OrdinalIgnoreCase))
+                candidate = "H/Emote_Cupid_Dance_FX.i3s";
+            else if (emoteName.Contains("Air_Kiss", StringComparison.OrdinalIgnoreCase) || emoteName.Contains("AirKiss", StringComparison.OrdinalIgnoreCase))
+                candidate = "H/Emote_Air_Kiss_Heart.i3s";
+
+            if (candidate == null)
+            {
+                _loadedEffectScene = null;
+                _viewportCtrl.SetLoadedEffectScene(null);
+                return;
+            }
+
+            byte[]? bytes = null;
+            if (_pendingEffectI3sBytes != null &&
+                string.Equals(_pendingEffectRelPath, candidate, StringComparison.OrdinalIgnoreCase))
+            {
+                bytes = _pendingEffectI3sBytes;
+            }
+            else
+            {
+                try { bytes = I3PackCodec.ExtractFileBytes(_effectPack, candidate, _pfn3KeyTable); }
+                catch { bytes = null; }
+            }
+
+            if (bytes != null)
+            {
+                _loadedEffectScene = I3EffectCodec.ParseEffectI3s(bytes, candidate);
+                _viewportCtrl.SetLoadedEffectScene(_loadedEffectScene);
+                Log($"Bound FX '{candidate}': SGI1={_loadedEffectScene.HasValidSgi1Header}, emitters={_loadedEffectScene.Emitters.Count}");
+            }
+            else
+            {
+                _loadedEffectScene = null;
+                _viewportCtrl.SetLoadedEffectScene(null);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"Effect bind warning ({emoteName}): {ex.Message}");
+        }
+    }
+
+    public void ApplyFullCupidLoveEffect(byte[] airKissTemplateBytes)
+    {
+        byte[] built = I3EffectCodec.BuildFullCupidLoveFxI3s(airKissTemplateBytes);
+        var (rt, scene) = I3EffectCodec.VerifyEffectBytes("Emote_Cupid_Dance_FX.i3s", built);
+        if (!rt.ExactMatch || !scene.HasValidSgi1Header)
+            throw new InvalidDataException($"Full Cupid FX round-trip failed: {rt.Label}");
+
+        _pendingEffectI3sBytes = built;
+        _pendingEffectRelPath = "H/Emote_Cupid_Dance_FX.i3s";
+        _loadedEffectScene = scene;
+        _dirtyEffectPack = true;
+        _viewportCtrl.SetLoadedEffectScene(scene);
+        Log($"Loaded full Cupid Love FX SGI1 ({scene.Emitters.Count} emitters, {built.Length:N0} B)");
+    }
+
     // ==================== DEPLOY & ROUND-TRIP VERIFICATION ====================
 
     private void BtnDeployCustom_Click(object sender, RoutedEventArgs e)
@@ -1112,6 +1187,25 @@ public partial class MainWindow : Window
             {
                 string p = IOPath.Combine(customRoot, "Pack", "Script.i3Pack");
                 I3PackCodec.WritePack(_scriptPack, p, _pfn3KeyTable); written.Add(p); _dirtyScriptPack = false;
+            }
+            if (_dirtyEffectPack && _pendingEffectI3sBytes != null)
+            {
+                string effPath = IOPath.Combine(customRoot, "Pack", "Effect_High.i3Pack");
+                if (_effectPack == null)
+                {
+                    string srcEff = File.Exists(effPath) ? effPath : IOPath.Combine(_gameDir, "Pack", "Effect_High.i3Pack");
+                    _effectPack = I3PackCodec.ReadPack(srcEff, _pfn3KeyTable);
+                }
+                string fileName = IOPath.GetFileName(string.IsNullOrWhiteSpace(_pendingEffectRelPath)
+                    ? "Emote_Cupid_Dance_FX.i3s"
+                    : _pendingEffectRelPath!);
+                if (_effectPack.FindFile(fileName) != null)
+                    I3PackCodec.ReplaceFileBytes(_effectPack, fileName, _pendingEffectI3sBytes, _pfn3KeyTable, autoEncrypt: false);
+                else
+                    I3PackCodec.AddFileBytes(_effectPack, "H", fileName, _pendingEffectI3sBytes, _pfn3KeyTable, 0);
+                I3PackCodec.WritePack(_effectPack, effPath, _pfn3KeyTable);
+                written.Add(effPath);
+                _dirtyEffectPack = false;
             }
 
             UpdateDirtyBadge();
